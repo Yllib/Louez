@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Internal, single-store adapter for the two v2.4 dashboard writes missing from REST.
+// Internal, single-store adapter for v2.4 dashboard writes missing from REST.
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { z } from "zod";
@@ -54,6 +54,15 @@ const booking = z
         v.discount ===
         v.total,
   );
+const reschedule = z
+  .object({
+    reservationId: id,
+    startDate: z.iso.datetime(),
+    endDate: z.iso.datetime(),
+    total: cents,
+  })
+  .strict()
+  .refine((v) => Date.parse(v.startDate) < Date.parse(v.endDate));
 const assignment = z
   .object({ reservationItemId: id, unitIds: z.array(id).max(500) })
   .strict();
@@ -146,6 +155,24 @@ createServer(async (req, res) => {
       input = JSON.parse(text);
     } catch {
       return send(400, { error: "Invalid JSON" });
+    }
+    if (req.url === "/reschedule") {
+      const change = reschedule.safeParse(input);
+      if (!change.success) return send(400, { error: "Invalid dates" });
+      const { reservationId, startDate, endDate, total } = change.data;
+      const result = await rpc("updateReservation", {
+        reservationId,
+        payload: {
+          startDate,
+          endDate,
+          expectedTotal: total / 100,
+          notifyCustomerByEmail: false,
+          allowOverbooking: false,
+        },
+      });
+      return result.success
+        ? send(200, { changed: true })
+        : send(409, { error: "Reschedule refused" });
     }
     if (req.url === "/assign") {
       const units = assignment.safeParse(input);
